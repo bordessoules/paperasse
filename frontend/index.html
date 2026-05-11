@@ -1,0 +1,1437 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>paperasse</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="https://cdn.tailwindcss.com"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+<style>
+  body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .field-cell { cursor: pointer; transition: background 80ms; }
+  .field-cell:hover { background: #fef9c3; }
+  .field-cell.picked { background: #bbf7d0; }
+  .img-wrap img { max-height: calc(100vh - 110px); width: auto; max-width: 100%; }
+  .scroll-y { overflow-y: auto; }
+  .drop-zone.dragover { background: #dbeafe; border-color: #3b82f6; }
+  .tab-active { border-bottom: 2px solid #1d4ed8; color: #1d4ed8; font-weight: 600; }
+</style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+
+<div x-data="app()" x-init="init()" class="h-screen flex flex-col">
+
+  <!-- Header -->
+  <header class="bg-white border-b px-4 py-2 flex items-center gap-4 shrink-0">
+    <h1 class="font-semibold text-lg">📁 paperasse</h1>
+    <nav class="flex gap-4">
+      <a href="#/inbox"    @click="setView('inbox')"    :class="view==='inbox' ? 'tab-active':''" class="text-sm py-1">Inbox</a>
+      <a href="#/items"    @click="setView('items')"    :class="view==='items' ? 'tab-active':''" class="text-sm py-1">Items</a>
+      <a href="#/tiers"    @click="setView('tiers')"    :class="view==='tiers' ? 'tab-active':''" class="text-sm py-1">Tiers</a>
+      <a href="#/dossiers" @click="setView('dossiers')" :class="view==='dossiers' ? 'tab-active':''" class="text-sm py-1">Dossiers</a>
+      <a href="#/search"   @click="setView('search')"   :class="view==='search'? 'tab-active':''" class="text-sm py-1">Recherche</a>
+    </nav>
+    <div class="flex-1"></div>
+    <span class="text-xs text-slate-500">
+      <span x-text="stats.total_documents || 0"></span> docs ·
+      <span x-text="stats.total_items || 0"></span> items ·
+      <span class="text-amber-600" x-text="stats.documents_pending || 0"></span> en attente
+    </span>
+  </header>
+
+  <!-- INBOX -->
+  <main x-show="view==='inbox' && !current" class="flex-1 p-6 scroll-y">
+    <div class="max-w-3xl mx-auto space-y-6">
+
+      <div class="drop-zone bg-white border-2 border-dashed border-slate-300 rounded-lg p-12 text-center"
+           @dragover.prevent="$el.classList.add('dragover')"
+           @dragleave.prevent="$el.classList.remove('dragover')"
+           @drop.prevent="$el.classList.remove('dragover'); handleDrop($event)">
+        <div class="text-slate-500 text-lg mb-2">Glisser un screenshot ici (PNG/JPG/WebP)</div>
+        <div class="text-slate-400 text-sm mb-4">ou Ctrl+V pour coller depuis le presse-papiers</div>
+        <div class="flex items-center justify-center gap-2">
+          <label class="text-xs text-slate-500">Type :</label>
+          <select x-model="dropDocType" class="border rounded px-2 py-1 text-xs">
+            <template x-for="t in cfg.doc_types" :key="t">
+              <option :value="t" x-text="t"></option>
+            </template>
+          </select>
+        </div>
+        <input type="file" accept="image/*" @change="handleFiles($event.target.files)" class="hidden" x-ref="fileInput">
+        <button @click="$refs.fileInput.click()" class="mt-3 px-3 py-1 bg-blue-600 text-white rounded text-sm hover:bg-blue-700">Parcourir</button>
+        <div x-show="uploading" class="text-sm text-blue-600 mt-3">⏳ Extraction en cours...</div>
+      </div>
+
+      <section x-show="staging.length">
+        <h2 class="font-semibold mb-2">Documents en attente de validation</h2>
+        <ul class="bg-white rounded border divide-y">
+          <template x-for="d in staging" :key="d.id">
+            <li class="p-3 flex items-center gap-3 hover:bg-slate-50 cursor-pointer" @click="loadDocument(d.id)">
+              <div class="w-12 h-12 bg-slate-200 rounded shrink-0 flex items-center justify-center text-xs text-slate-500">📄</div>
+              <div class="flex-1 min-w-0">
+                <div class="font-medium text-sm" x-text="d.type + ' · ' + (d.path || '')"></div>
+                <div class="text-xs text-slate-500" x-text="d.created_at"></div>
+              </div>
+              <button @click.stop="deleteDocument(d.id)" class="text-red-500 text-sm hover:text-red-700">✕</button>
+            </li>
+          </template>
+        </ul>
+      </section>
+    </div>
+  </main>
+
+  <!-- EDITOR -->
+  <main x-show="current" class="flex-1 flex overflow-hidden">
+
+    <!-- LEFT : image -->
+    <section class="w-1/2 bg-slate-200 flex items-center justify-center p-3 img-wrap scroll-y">
+      <template x-if="current && current.path">
+        <img :src="'/files/' + current.path" alt="document">
+      </template>
+    </section>
+
+    <!-- RIGHT : fields -->
+    <section class="w-1/2 bg-white border-l flex flex-col scroll-y">
+
+      <div class="px-4 py-2 border-b flex items-center gap-2 shrink-0">
+        <button @click="closeCurrent()" class="px-2 py-1 border rounded text-sm hover:bg-slate-100">← Retour</button>
+        <select x-model="currentDocType" class="border rounded px-2 py-1 text-sm">
+          <template x-for="t in cfg.doc_types" :key="t">
+            <option :value="t" x-text="t"></option>
+          </template>
+        </select>
+        <button @click="reExtract()" :disabled="busy" class="px-2 py-1 border rounded text-sm hover:bg-slate-100 disabled:opacity-40">⚡ Re-extraire</button>
+        <span class="text-xs px-2 py-1 rounded"
+              :class="coherence?.ok ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-800'"
+              x-text="coherence?.ok ? '✓ cohérent' : (coherence?.msg || '')"></span>
+        <div class="flex-1"></div>
+        <button @click="commit()" :disabled="busy || !current"
+                class="px-3 py-1 bg-green-600 text-white rounded text-sm hover:bg-green-700 disabled:opacity-40">
+          💾 Valider et créer (<span x-text="consolidated.items_candidats?.length || 0"></span>)
+        </button>
+      </div>
+
+      <div class="p-4 space-y-4">
+
+        <!-- Quick accept-all buttons -->
+        <div class="flex items-center gap-2 text-xs" x-show="routesUsed.length">
+          <span class="text-slate-500">Tout depuis :</span>
+          <template x-for="r in routesUsed" :key="r">
+            <button @click="acceptAllFrom(r)" class="px-2 py-0.5 border rounded hover:bg-blue-50" x-text="shortRoute(r)"></button>
+          </template>
+          <button @click="resetConsolidated()" class="px-2 py-0.5 border rounded hover:bg-slate-100">↺ reset</button>
+        </div>
+
+        <!-- Document fields table -->
+        <table class="w-full text-sm border">
+          <thead class="bg-slate-100 text-xs">
+            <tr>
+              <th class="text-left px-2 py-1 w-32">Champ</th>
+              <template x-for="r in routesUsed" :key="r">
+                <th class="text-left px-2 py-1" x-text="shortRoute(r)"></th>
+              </template>
+              <th class="text-left px-2 py-1 bg-green-50">Validé</th>
+            </tr>
+          </thead>
+          <tbody>
+            <template x-for="f in headerFields" :key="f.key">
+              <tr class="border-t" :class="{ 'bg-amber-50': fieldHasDivergence(f.path || f.key) }">
+                <td class="px-2 py-1 text-xs text-slate-600" x-text="f.label"></td>
+                <template x-for="r in routesUsed" :key="r">
+                  <td class="px-2 py-1 field-cell"
+                      :class="{ 'picked': consolidatedValue(f) !== null && consolidatedValue(f) !== '' && String(getRouteValue(r, f)) === String(consolidatedValue(f)) }"
+                      @click="pick(r, f)"
+                      x-text="fmt(getRouteValue(r, f))"></td>
+                </template>
+                <td class="px-1 py-1 bg-green-50">
+                  <template x-if="f.type === 'select'">
+                    <select class="w-full px-1 py-0.5 text-sm border rounded bg-white"
+                            :value="consolidatedValue(f) ?? ''"
+                            @change="setConsolidatedValue(f, $event.target.value || null)">
+                      <option value="">—</option>
+                      <template x-for="opt in f.options" :key="opt">
+                        <option :value="opt" :selected="consolidatedValue(f) === opt" x-text="opt"></option>
+                      </template>
+                    </select>
+                  </template>
+                  <template x-if="f.type !== 'select'">
+                    <input type="text" class="w-full px-1 py-0.5 text-sm border rounded"
+                           :value="consolidatedValue(f) ?? ''"
+                           @input="setConsolidatedValue(f, $event.target.value)">
+                  </template>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+
+        <!-- Items candidats -->
+        <div>
+          <div class="flex items-center gap-2 mb-1">
+            <h3 class="font-semibold text-sm">Items à créer</h3>
+            <button @click="addItem()" class="text-xs text-blue-600 hover:underline">+ ajouter</button>
+            <span class="text-xs text-slate-500">depuis :</span>
+            <template x-for="r in routesUsed" :key="r">
+              <button @click="loadItemsFrom(r)" class="text-xs px-2 py-0.5 border rounded hover:bg-slate-100" x-text="shortRoute(r)"></button>
+            </template>
+          </div>
+          <table class="w-full text-xs border" x-show="consolidated.items_candidats?.length">
+            <thead class="bg-slate-100">
+              <tr>
+                <th class="text-left px-2 py-1">Désignation</th>
+                <th class="text-left px-2 py-1 w-16">Qty</th>
+                <th class="text-left px-2 py-1 w-24">Coût HT</th>
+                <th class="text-left px-2 py-1 w-28">Catégorie</th>
+                <th class="text-left px-2 py-1 w-16">Photo?</th>
+                <th class="w-8"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <template x-for="(it, i) in consolidated.items_candidats" :key="i">
+                <tr class="border-t">
+                  <td><input class="w-full px-1 py-0.5 border-0" :value="it.designation ?? ''" @input="it.designation = $event.target.value"></td>
+                  <td><input type="number" step="any" class="w-full px-1 py-0.5 border-0" :value="it.qty ?? 1" @input="it.qty = parseFloat($event.target.value) || 1"></td>
+                  <td><input type="number" step="any" class="w-full px-1 py-0.5 border-0" :value="it.cout_unitaire_ht ?? ''" @input="it.cout_unitaire_ht = parseFloat($event.target.value) || null"></td>
+                  <td><input class="w-full px-1 py-0.5 border-0" :value="it.categorie_libre ?? ''" @input="it.categorie_libre = $event.target.value"></td>
+                  <td class="text-center"><input type="checkbox" :checked="it.photo_inherit !== false" @change="it.photo_inherit = $event.target.checked"></td>
+                  <td><button @click="consolidated.items_candidats.splice(i,1)" class="text-red-500 hover:text-red-700">✕</button></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+          <p x-show="!consolidated.items_candidats?.length" class="text-xs text-slate-500 italic">Aucun item candidat — clique sur un bouton de route ou « + ajouter ».</p>
+        </div>
+
+        <!-- Debug runs -->
+        <details class="text-xs">
+          <summary class="cursor-pointer text-slate-500">Debug runs</summary>
+          <template x-for="r in current?.runs || []" :key="r.route">
+            <div class="border rounded p-2 my-1 bg-slate-50">
+              <div class="font-mono text-[10px]">
+                <strong x-text="r.route"></strong> · <span x-text="r.model"></span>
+                · <span x-text="r.duration_ms + ' ms'"></span>
+                · <span :class="r.ok ? 'text-green-600' : 'text-red-600'" x-text="r.ok ? 'OK' : 'ERR'"></span>
+              </div>
+              <div x-show="r.error" class="text-red-600 text-[11px]" x-text="r.error"></div>
+              <pre x-show="r.response_json" class="text-[10px] whitespace-pre-wrap" x-text="JSON.stringify(r.response_json, null, 2)"></pre>
+            </div>
+          </template>
+        </details>
+
+      </div>
+    </section>
+  </main>
+
+  <!-- ITEMS -->
+  <main x-show="view==='items' && !current" class="flex-1 p-6 scroll-y">
+    <div class="max-w-5xl mx-auto space-y-4">
+      <div class="flex items-center gap-2">
+        <input x-model="itemsQ" @input.debounce.250ms="reloadItems()" placeholder="🔍 chercher (FTS)..." class="flex-1 border rounded px-3 py-1 text-sm">
+        <select x-model="itemsEtat" @change="reloadItems()" class="border rounded px-2 py-1 text-sm">
+          <option value="">tous états</option>
+          <option value="commandé">commandé</option>
+          <option value="reçu">reçu</option>
+          <option value="inventaire">inventaire</option>
+          <option value="consommé">consommé</option>
+          <option value="cimetière">cimetière</option>
+        </select>
+        <select x-model="itemsPlateforme" @change="reloadItems()" class="border rounded px-2 py-1 text-sm">
+          <option value="">toutes plateformes</option>
+          <template x-for="p in cfg.plateformes" :key="p">
+            <option :value="p" x-text="p"></option>
+          </template>
+        </select>
+        <span class="text-xs text-slate-500"><span x-text="items.length"></span> résultats</span>
+      </div>
+      <div class="grid grid-cols-3 gap-3">
+        <template x-for="it in items" :key="it.id">
+          <div class="bg-white border rounded p-3 hover:border-blue-400 cursor-pointer" @click="openItem(it.id)">
+            <div class="font-medium text-sm" x-text="it.designation || '(sans désignation)'"></div>
+            <div class="text-xs text-slate-500 mt-1">
+              <span x-text="it.etat"></span>
+              <span x-show="it.plateforme"> · <span x-text="it.plateforme"></span></span>
+              <span x-show="it.qty > 1"> · qty=<span x-text="it.qty"></span></span>
+            </div>
+            <div class="text-xs text-slate-400 mt-1 line-clamp-2" x-text="it.texte_extrait || ''"></div>
+          </div>
+        </template>
+      </div>
+    </div>
+  </main>
+
+  <!-- ITEM DETAIL -->
+  <main x-show="view==='item' && currentItem" class="flex-1 flex overflow-hidden">
+
+    <!-- LEFT : photos + images des docs liés -->
+    <section class="w-1/2 bg-slate-200 flex flex-col p-3 img-wrap scroll-y">
+      <template x-if="currentItem">
+        <div class="flex flex-col items-center gap-3">
+          <template x-for="p in (currentItem?.photos || [])" :key="p.id">
+            <div class="text-center w-full">
+              <div class="text-[10px] text-slate-500 mb-1">photo item</div>
+              <img :src="API_BASE + '/files/' + p.path" alt="photo" class="bg-white shadow border rounded mx-auto">
+            </div>
+          </template>
+          <template x-for="d in (currentItem?.documents || [])" :key="d.id">
+            <div class="text-center w-full" x-show="d.path">
+              <div class="text-[10px] text-slate-500 mb-1" x-text="'document : ' + d.type"></div>
+              <img :src="API_BASE + '/files/' + d.path" :alt="d.type" class="bg-white shadow border rounded mx-auto">
+            </div>
+          </template>
+          <div x-show="(currentItem?.photos || []).length === 0 && (currentItem?.documents || []).every(d => !d.path)" class="text-slate-500 italic mt-12">
+            Aucune image attachée à cet item.
+          </div>
+        </div>
+      </template>
+    </section>
+
+    <!-- RIGHT : champs item + documents liés -->
+    <section class="w-1/2 bg-white border-l flex flex-col scroll-y">
+
+      <div class="px-4 py-2 border-b flex items-center gap-2 shrink-0">
+        <button @click="closeItemDetail()" class="px-2 py-1 border rounded text-sm hover:bg-slate-100">← Items</button>
+        <h2 class="font-semibold flex-1 truncate" x-text="currentItem?.designation || '(sans désignation)'"></h2>
+        <span class="text-xs text-slate-500">#<span x-text="currentItem?.id"></span></span>
+      </div>
+
+      <div class="p-4 space-y-5">
+
+        <!-- Champs Item editables -->
+        <section>
+          <h3 class="font-semibold text-sm mb-2">Item</h3>
+          <div class="grid grid-cols-2 gap-3 text-sm">
+            <label class="block">
+              <span class="text-xs text-slate-500">Désignation</span>
+              <input class="w-full border rounded px-2 py-1"
+                     :value="currentItem?.designation ?? ''"
+                     @change="updateItem({designation: $event.target.value})">
+            </label>
+            <label class="block">
+              <span class="text-xs text-slate-500">État</span>
+              <select class="w-full border rounded px-2 py-1"
+                      @change="updateItem({etat: $event.target.value})">
+                <template x-for="e in ['sourcé','commandé','reçu','inventaire','consommé','cimetière']" :key="e">
+                  <option :value="e" :selected="currentItem?.etat === e" x-text="e"></option>
+                </template>
+              </select>
+            </label>
+            <label class="block">
+              <span class="text-xs text-slate-500">Qty</span>
+              <input type="number" step="any" class="w-full border rounded px-2 py-1"
+                     :value="currentItem?.qty ?? 1"
+                     @change="updateItem({qty: parseFloat($event.target.value) || 1})">
+            </label>
+            <label class="block">
+              <span class="text-xs text-slate-500">Coût achat HT</span>
+              <input type="number" step="any" class="w-full border rounded px-2 py-1"
+                     :value="currentItem?.cout_achat_ht ?? ''"
+                     @change="updateItem({cout_achat_ht: parseFloat($event.target.value) || null})">
+            </label>
+            <label class="block">
+              <span class="text-xs text-slate-500">Plateforme</span>
+              <select class="w-full border rounded px-2 py-1"
+                      @change="updateItem({plateforme: $event.target.value || null})">
+                <option value="" :selected="!currentItem?.plateforme">—</option>
+                <template x-for="p in cfg.plateformes" :key="p">
+                  <option :value="p" :selected="currentItem?.plateforme === p" x-text="p"></option>
+                </template>
+              </select>
+            </label>
+            <label class="block">
+              <span class="text-xs text-slate-500">N° commande externe</span>
+              <input class="w-full border rounded px-2 py-1"
+                     :value="currentItem?.numero_commande_externe ?? ''"
+                     @change="updateItem({numero_commande_externe: $event.target.value || null})">
+            </label>
+            <label class="block">
+              <span class="text-xs text-slate-500">QR code</span>
+              <input class="w-full border rounded px-2 py-1"
+                     :value="currentItem?.qr_code ?? ''"
+                     @change="updateItem({qr_code: $event.target.value || null})">
+            </label>
+            <label class="block">
+              <span class="text-xs text-slate-500">Type</span>
+              <input class="w-full border rounded px-2 py-1"
+                     :value="currentItem?.type ?? ''"
+                     @change="updateItem({type: $event.target.value || null})">
+            </label>
+          </div>
+          <label class="block mt-3">
+            <span class="text-xs text-slate-500">Notes</span>
+            <textarea class="w-full border rounded px-2 py-1" rows="2"
+                      @change="updateItem({notes: $event.target.value || null})"
+                      x-text="currentItem?.notes ?? ''"></textarea>
+          </label>
+          <details class="mt-3 text-xs">
+            <summary class="cursor-pointer text-slate-500">texte_extrait (FTS)</summary>
+            <pre class="text-[10px] whitespace-pre-wrap bg-slate-50 border rounded p-2 mt-1" x-text="currentItem?.texte_extrait ?? ''"></pre>
+          </details>
+        </section>
+
+        <!-- Documents liés -->
+        <section>
+          <h3 class="font-semibold text-sm mb-2">Documents liés (<span x-text="(currentItem?.documents || []).length"></span>)</h3>
+          <ul class="space-y-2" x-show="(currentItem?.documents || []).length">
+            <template x-for="d in (currentItem?.documents || [])" :key="d.id">
+              <li class="border rounded bg-slate-50 p-3 text-sm">
+                <div class="flex items-baseline gap-2 mb-1">
+                  <span class="font-medium" x-text="d.type"></span>
+                  <span class="text-xs text-slate-500">#<span x-text="d.id"></span></span>
+                  <span class="text-xs text-slate-500" x-show="d.link_role" x-text="'rôle: ' + d.link_role"></span>
+                  <span class="text-xs text-slate-500" x-show="d.date_doc" x-text="'· ' + d.date_doc"></span>
+                  <div class="flex-1"></div>
+                  <span class="text-xs px-2 py-0.5 rounded"
+                        :class="d.validated ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'"
+                        x-text="d.validated ? 'validé' : 'staging'"></span>
+                </div>
+                <div class="grid grid-cols-2 gap-2 text-xs text-slate-700">
+                  <div><span class="text-slate-500">Tiers:</span> <span x-text="d.extracted_fields?.tiers?.nom ?? '—'"></span></div>
+                  <div><span class="text-slate-500">Vendeur:</span> <span x-text="d.extracted_fields?.vendeur_tiers ?? '—'"></span></div>
+                  <div><span class="text-slate-500">Plateforme:</span> <span x-text="d.extracted_fields?.plateforme ?? '—'"></span></div>
+                  <div><span class="text-slate-500">N° externe:</span> <span x-text="d.extracted_fields?.numero_externe ?? '—'"></span></div>
+                  <div><span class="text-slate-500">HT:</span> <span x-text="fmtMoney(d.ht_total, d.devise)"></span></div>
+                  <div><span class="text-slate-500">TVA:</span> <span x-text="fmtMoney(d.tva_total, d.devise)"></span></div>
+                  <div><span class="text-slate-500">TTC:</span> <span x-text="fmtMoney(d.ttc_total, d.devise)"></span></div>
+                  <div><span class="text-slate-500">Régime:</span> <span x-text="d.extracted_fields?.regime_tva ?? '—'"></span></div>
+                </div>
+                <details class="mt-2 text-xs" x-show="d.extracted_fields?.lignes?.length">
+                  <summary class="cursor-pointer text-slate-500">Lignes (<span x-text="d.extracted_fields?.lignes?.length || 0"></span>)</summary>
+                  <table class="w-full text-[11px] mt-1">
+                    <thead class="bg-slate-100">
+                      <tr><th class="text-left px-1">Description</th><th class="text-left px-1 w-12">Qty</th><th class="text-left px-1 w-16">PU HT</th><th class="text-left px-1 w-16">HT</th><th class="text-left px-1 w-12">TVA%</th></tr>
+                    </thead>
+                    <tbody>
+                      <template x-for="(ln, i) in (d.extracted_fields?.lignes || [])" :key="i">
+                        <tr class="border-t">
+                          <td class="px-1" x-text="ln.description"></td>
+                          <td class="px-1" x-text="ln.quantite"></td>
+                          <td class="px-1" x-text="ln.prix_unitaire_ht"></td>
+                          <td class="px-1" x-text="ln.montant_ht"></td>
+                          <td class="px-1" x-text="ln.taux_tva"></td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </details>
+              </li>
+            </template>
+          </ul>
+          <p x-show="!(currentItem?.documents || []).length" class="text-xs text-slate-500 italic">Aucun document lié.</p>
+        </section>
+
+      </div>
+    </section>
+  </main>
+
+  <!-- TIERS LIST -->
+  <main x-show="view==='tiers'" class="flex-1 p-6 scroll-y">
+    <div class="max-w-5xl mx-auto space-y-4">
+      <div class="flex items-center gap-2">
+        <select x-model="tiersFilterRole" @change="reloadTiers()" class="border rounded px-2 py-1 text-sm">
+          <option value="">tous rôles</option>
+          <option value="client">clients</option>
+          <option value="fournisseur">fournisseurs</option>
+          <option value="both">les deux</option>
+        </select>
+        <input x-model="tiersFilterQ" @input.debounce.250ms="reloadTiers()" placeholder="🔍 nom..." class="flex-1 border rounded px-3 py-1 text-sm">
+        <button @click="showTiersForm = !showTiersForm" class="px-3 py-1 bg-blue-600 text-white rounded text-sm hover:bg-blue-700">+ Nouveau</button>
+      </div>
+
+      <div x-show="showTiersForm" class="bg-white border rounded p-4 space-y-3">
+        <h3 class="font-semibold text-sm">Nouveau Tiers</h3>
+        <div class="grid grid-cols-2 gap-3 text-sm">
+          <label>Rôle <select x-model="newTiers.role" class="w-full border rounded px-2 py-1">
+            <option value="client">client</option><option value="fournisseur">fournisseur</option><option value="both">both</option>
+          </select></label>
+          <label>Type <select x-model="newTiers.type" class="w-full border rounded px-2 py-1">
+            <option value="entreprise">entreprise</option><option value="particulier">particulier</option><option value="marketplace">marketplace</option>
+          </select></label>
+          <label class="col-span-2">Nom <input x-model="newTiers.nom" required class="w-full border rounded px-2 py-1"></label>
+          <label>SIRET <input x-model="newTiers.siret" class="w-full border rounded px-2 py-1"></label>
+          <label>Email <input x-model="newTiers.email" class="w-full border rounded px-2 py-1"></label>
+          <label>Tél <input x-model="newTiers.tel" class="w-full border rounded px-2 py-1"></label>
+          <label class="col-span-2">Adresse <input x-model="newTiers.adresse" class="w-full border rounded px-2 py-1"></label>
+          <label class="col-span-2">Notes <textarea x-model="newTiers.notes" rows="2" class="w-full border rounded px-2 py-1"></textarea></label>
+        </div>
+        <div class="flex gap-2 justify-end">
+          <button @click="showTiersForm = false" class="px-3 py-1 border rounded text-sm hover:bg-slate-100">Annuler</button>
+          <button @click="createTiers()" class="px-3 py-1 bg-green-600 text-white rounded text-sm hover:bg-green-700">Créer</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-3 gap-3">
+        <template x-for="t in tiers" :key="t.id">
+          <a :href="'#/tiers/' + t.id" class="bg-white border rounded p-3 hover:border-blue-400 cursor-pointer block">
+            <div class="font-medium text-sm" x-text="t.nom"></div>
+            <div class="text-xs text-slate-500 mt-1">
+              <span class="px-1.5 py-0.5 rounded text-white"
+                    :class="t.role==='client' ? 'bg-blue-500' : (t.role==='fournisseur' ? 'bg-amber-600' : 'bg-purple-500')"
+                    x-text="t.role"></span>
+              <span x-show="t.type" class="ml-1" x-text="t.type"></span>
+            </div>
+            <div class="text-xs text-slate-400 mt-1" x-show="t.siret" x-text="'SIRET ' + t.siret"></div>
+          </a>
+        </template>
+        <div x-show="!tiers.length" class="col-span-3 text-slate-500 italic text-sm text-center mt-8">Aucun tiers — clique « + Nouveau ».</div>
+      </div>
+    </div>
+  </main>
+
+  <!-- TIERS DETAIL -->
+  <main x-show="view==='tiers-detail' && currentTiers" class="flex-1 p-6 scroll-y">
+    <div class="max-w-4xl mx-auto space-y-4">
+      <div class="flex items-center gap-2">
+        <a href="#/tiers" class="px-2 py-1 border rounded text-sm hover:bg-slate-100">← Tiers</a>
+        <h2 class="font-semibold flex-1" x-text="currentTiers?.nom"></h2>
+        <span class="text-xs px-2 py-0.5 rounded text-white"
+              :class="currentTiers?.role==='client' ? 'bg-blue-500' : (currentTiers?.role==='fournisseur' ? 'bg-amber-600' : 'bg-purple-500')"
+              x-text="currentTiers?.role"></span>
+      </div>
+
+      <section class="bg-white border rounded p-4">
+        <h3 class="font-semibold text-sm mb-2">Fiche</h3>
+        <div class="grid grid-cols-2 gap-3 text-sm">
+          <label>Nom <input class="w-full border rounded px-2 py-1" :value="currentTiers?.nom ?? ''" @change="updateTiers({nom: $event.target.value})"></label>
+          <label>Type <select class="w-full border rounded px-2 py-1" @change="updateTiers({type: $event.target.value || null})">
+            <option value="" :selected="!currentTiers?.type">—</option>
+            <template x-for="t in ['entreprise','particulier','marketplace']" :key="t">
+              <option :value="t" :selected="currentTiers?.type===t" x-text="t"></option>
+            </template>
+          </select></label>
+          <label>SIRET <input class="w-full border rounded px-2 py-1" :value="currentTiers?.siret ?? ''" @change="updateTiers({siret: $event.target.value || null})"></label>
+          <label>Email <input class="w-full border rounded px-2 py-1" :value="currentTiers?.email ?? ''" @change="updateTiers({email: $event.target.value || null})"></label>
+          <label>Tél <input class="w-full border rounded px-2 py-1" :value="currentTiers?.tel ?? ''" @change="updateTiers({tel: $event.target.value || null})"></label>
+          <label class="col-span-2">Adresse <input class="w-full border rounded px-2 py-1" :value="currentTiers?.adresse ?? ''" @change="updateTiers({adresse: $event.target.value || null})"></label>
+          <label class="col-span-2">Notes <textarea rows="2" class="w-full border rounded px-2 py-1" @change="updateTiers({notes: $event.target.value || null})" x-text="currentTiers?.notes ?? ''"></textarea></label>
+        </div>
+      </section>
+
+      <section class="bg-white border rounded p-4">
+        <h3 class="font-semibold text-sm mb-2">Dossiers liés (<span x-text="(currentTiers?.dossiers || []).length"></span>)</h3>
+        <ul class="divide-y" x-show="(currentTiers?.dossiers || []).length">
+          <template x-for="d in (currentTiers?.dossiers || [])" :key="d.id">
+            <li class="py-2 text-sm">
+              <a :href="'#/dossiers/' + d.id" class="hover:underline">
+                <span class="font-medium" x-text="d.titre || '(sans titre)'"></span>
+                <span class="text-xs text-slate-500" x-text="' · ' + d.statut + ' · ' + d.type + ' · ' + d.created_at"></span>
+              </a>
+            </li>
+          </template>
+        </ul>
+        <p x-show="!(currentTiers?.dossiers || []).length" class="text-xs text-slate-500 italic">Aucun dossier.</p>
+      </section>
+
+      <section class="bg-white border rounded p-4">
+        <h3 class="font-semibold text-sm mb-2">Documents liés (<span x-text="(currentTiers?.documents || []).length"></span>)</h3>
+        <ul class="divide-y" x-show="(currentTiers?.documents || []).length">
+          <template x-for="d in (currentTiers?.documents || [])" :key="d.id">
+            <li class="py-2 text-sm flex items-baseline gap-2">
+              <span class="font-medium" x-text="d.type"></span>
+              <span class="text-xs text-slate-500" x-text="d.date_doc || d.created_at"></span>
+              <span class="text-xs text-slate-500" x-text="d.extracted_fields?.numero_externe ? '· n° ' + d.extracted_fields.numero_externe : ''"></span>
+              <div class="flex-1"></div>
+              <span class="text-xs" x-text="fmtMoney(d.ttc_total, d.devise)"></span>
+              <span class="text-xs px-2 py-0.5 rounded" :class="d.validated ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'" x-text="d.validated ? 'validé' : 'staging'"></span>
+            </li>
+          </template>
+        </ul>
+        <p x-show="!(currentTiers?.documents || []).length" class="text-xs text-slate-500 italic">Aucun document.</p>
+      </section>
+    </div>
+  </main>
+
+  <!-- DOSSIERS LIST -->
+  <main x-show="view==='dossiers'" class="flex-1 p-6 scroll-y">
+    <div class="max-w-5xl mx-auto space-y-4">
+      <div class="flex items-center gap-2">
+        <select x-model="dossiersFilterStatut" @change="reloadDossiers()" class="border rounded px-2 py-1 text-sm">
+          <option value="">tous statuts</option>
+          <template x-for="s in ['ouvert','devis_envoye','accepte','refuse','en_cours','facture','paye','cloture']" :key="s">
+            <option :value="s" x-text="s"></option>
+          </template>
+        </select>
+        <select x-model="dossiersFilterType" @change="reloadDossiers()" class="border rounded px-2 py-1 text-sm">
+          <option value="">tous types</option>
+          <option value="intervention">intervention</option>
+          <option value="abonnement">abonnement</option>
+          <option value="autre">autre</option>
+        </select>
+        <div class="flex-1"></div>
+        <button @click="showDossierForm = !showDossierForm; if(showDossierForm) reloadTiers()" class="px-3 py-1 bg-blue-600 text-white rounded text-sm hover:bg-blue-700">+ Nouveau dossier</button>
+      </div>
+
+      <div x-show="showDossierForm" class="bg-white border rounded p-4 space-y-3">
+        <h3 class="font-semibold text-sm">Nouveau dossier</h3>
+        <div class="grid grid-cols-2 gap-3 text-sm">
+          <label>Client <select x-model.number="newDossier.client_id" class="w-full border rounded px-2 py-1">
+            <option :value="null">—</option>
+            <template x-for="t in tiers.filter(x => x.role==='client' || x.role==='both')" :key="t.id">
+              <option :value="t.id" x-text="t.nom"></option>
+            </template>
+          </select></label>
+          <label>Type <select x-model="newDossier.type" class="w-full border rounded px-2 py-1">
+            <option value="intervention">intervention</option>
+            <option value="abonnement">abonnement</option>
+            <option value="autre">autre</option>
+          </select></label>
+          <label class="col-span-2">Titre <input x-model="newDossier.titre" class="w-full border rounded px-2 py-1"></label>
+          <label class="col-span-2">Notes <textarea x-model="newDossier.notes" rows="2" class="w-full border rounded px-2 py-1"></textarea></label>
+        </div>
+        <div class="flex gap-2 justify-end">
+          <button @click="showDossierForm = false" class="px-3 py-1 border rounded text-sm hover:bg-slate-100">Annuler</button>
+          <button @click="createDossier()" class="px-3 py-1 bg-green-600 text-white rounded text-sm hover:bg-green-700">Créer</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-3">
+        <template x-for="d in dossiers" :key="d.id">
+          <a :href="'#/dossiers/' + d.id" class="bg-white border rounded p-3 hover:border-blue-400 cursor-pointer block">
+            <div class="font-medium text-sm" x-text="d.titre || '(sans titre)'"></div>
+            <div class="text-xs text-slate-500 mt-1">
+              <span class="px-1.5 py-0.5 rounded bg-slate-200" x-text="d.statut"></span>
+              <span class="ml-1" x-text="d.type"></span>
+              <span class="ml-1" x-text="'· ' + d.created_at"></span>
+            </div>
+          </a>
+        </template>
+        <div x-show="!dossiers.length" class="col-span-2 text-slate-500 italic text-sm text-center mt-8">Aucun dossier.</div>
+      </div>
+    </div>
+  </main>
+
+  <!-- DOSSIER DETAIL -->
+  <main x-show="view==='dossier-detail' && currentDossier" class="flex-1 p-6 scroll-y">
+    <div class="max-w-5xl mx-auto space-y-4">
+
+      <div class="flex items-center gap-2">
+        <a href="#/dossiers" class="px-2 py-1 border rounded text-sm hover:bg-slate-100">← Dossiers</a>
+        <input class="flex-1 font-semibold border-0 bg-transparent text-lg" :value="currentDossier?.titre ?? ''" @change="updateDossier({titre: $event.target.value})" placeholder="(sans titre)">
+        <select class="border rounded px-2 py-1 text-sm" @change="updateDossier({statut: $event.target.value})">
+          <template x-for="s in ['ouvert','devis_envoye','accepte','refuse','en_cours','facture','paye','cloture']" :key="s">
+            <option :value="s" :selected="currentDossier?.statut===s" x-text="s"></option>
+          </template>
+        </select>
+      </div>
+      <div class="text-sm text-slate-500">
+        Client : <a :href="'#/tiers/' + currentDossier?.client?.id" class="text-blue-700 hover:underline" x-text="currentDossier?.client?.nom"></a>
+        · Type : <span x-text="currentDossier?.type"></span>
+        · Créé le <span x-text="currentDossier?.created_at"></span>
+      </div>
+
+      <section class="bg-white border rounded p-4">
+        <div class="flex items-center mb-2">
+          <h3 class="font-semibold text-sm">Items consommés (<span x-text="(currentDossier?.items_consommes || []).length"></span>)</h3>
+          <div class="flex-1"></div>
+          <input x-model="itemPickerQ" @input.debounce.250ms="pickerSearch()" placeholder="+ Ajouter item (FTS)..." class="border rounded px-2 py-1 text-sm w-72">
+        </div>
+        <ul x-show="itemPickerResults.length" class="border rounded bg-slate-50 mb-2 divide-y">
+          <template x-for="it in itemPickerResults" :key="it.id">
+            <li class="p-2 text-sm hover:bg-blue-50 cursor-pointer flex items-baseline gap-2" @click="linkItem(it)">
+              <span class="font-medium" x-text="it.designation || '(sans désignation)'"></span>
+              <span class="text-xs text-slate-500" x-text="it.etat + (it.plateforme ? ' · ' + it.plateforme : '')"></span>
+              <div class="flex-1"></div>
+              <span class="text-xs" x-text="it.cout_achat_ht ? fmtMoney(it.cout_achat_ht, 'EUR') : '—'"></span>
+            </li>
+          </template>
+        </ul>
+        <table class="w-full text-sm" x-show="(currentDossier?.items_consommes || []).length">
+          <thead class="bg-slate-100 text-xs">
+            <tr><th class="text-left px-2 py-1">Désignation</th><th class="text-left px-2 py-1 w-20">Qty</th><th class="text-left px-2 py-1 w-28">Coût HT</th><th class="text-left px-2 py-1">État</th><th class="w-8"></th></tr>
+          </thead>
+          <tbody>
+            <template x-for="it in (currentDossier?.items_consommes || [])" :key="it.id">
+              <tr class="border-t">
+                <td class="px-2 py-1"><a :href="'#/items/' + it.id" class="hover:underline" x-text="it.designation || '(sans désignation)'"></a></td>
+                <td class="px-2 py-1"><input type="number" step="any" class="w-full px-1 py-0.5 border rounded" :value="it.qty_consommee" @change="updateLink(it.id, {qty_consommee: parseFloat($event.target.value) || 1})"></td>
+                <td class="px-2 py-1"><input type="number" step="any" class="w-full px-1 py-0.5 border rounded" :value="it.cout_link ?? ''" @change="updateLink(it.id, {qty_consommee: it.qty_consommee, cout_unitaire_ht: parseFloat($event.target.value) || null})"></td>
+                <td class="px-2 py-1 text-xs text-slate-500" x-text="it.etat"></td>
+                <td class="px-2 py-1"><button @click="unlinkItem(it.id)" class="text-red-500 hover:text-red-700">✕</button></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+        <p x-show="!(currentDossier?.items_consommes || []).length" class="text-xs text-slate-500 italic">Aucun item consommé. Utilise la barre ci-dessus pour en ajouter.</p>
+      </section>
+
+      <section class="bg-white border rounded p-4">
+        <div class="flex items-center mb-2">
+          <h3 class="font-semibold text-sm">Devis</h3>
+          <div class="flex-1"></div>
+          <button @click="generateDevis()" :disabled="busy || !(currentDossier?.items_consommes || []).length"
+                  class="px-3 py-1 bg-blue-600 text-white rounded text-sm hover:bg-blue-700 disabled:opacity-40">
+            ✨ Générer devis pré-rempli
+          </button>
+        </div>
+        <ul class="divide-y" x-show="(currentDossier?.documents || []).filter(d => d.type==='devis_emis').length">
+          <template x-for="d in (currentDossier?.documents || []).filter(x => x.type==='devis_emis')" :key="d.id">
+            <li class="py-2 flex items-baseline gap-2 text-sm">
+              <a :href="'#/documents/' + d.id + '/edit'" class="font-medium hover:underline" x-text="d.extracted_fields?.numero_externe || ('Devis #' + d.id)"></a>
+              <span class="text-xs text-slate-500" x-text="d.date_doc"></span>
+              <div class="flex-1"></div>
+              <span x-text="fmtMoney(d.ttc_total, d.devise)"></span>
+              <span class="text-xs px-2 py-0.5 rounded" :class="d.validated ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'" x-text="d.validated ? 'envoyé' : 'brouillon'"></span>
+            </li>
+          </template>
+        </ul>
+        <p x-show="!(currentDossier?.documents || []).filter(d => d.type==='devis_emis').length" class="text-xs text-slate-500 italic">Aucun devis encore. Ajoute des items consommés puis clique « Générer devis pré-rempli ».</p>
+      </section>
+
+      <section class="bg-white border rounded p-4">
+        <h3 class="font-semibold text-sm mb-2">Autres documents (<span x-text="(currentDossier?.documents || []).filter(d => d.type !== 'devis_emis').length"></span>)</h3>
+        <ul class="divide-y" x-show="(currentDossier?.documents || []).filter(d => d.type!=='devis_emis').length">
+          <template x-for="d in (currentDossier?.documents || []).filter(x => x.type!=='devis_emis')" :key="d.id">
+            <li class="py-2 text-sm flex items-baseline gap-2">
+              <span class="font-medium" x-text="d.type"></span>
+              <span class="text-xs text-slate-500" x-text="d.date_doc || d.created_at"></span>
+              <div class="flex-1"></div>
+              <span class="text-xs" x-text="fmtMoney(d.ttc_total, d.devise)"></span>
+              <span class="text-xs px-2 py-0.5 rounded" :class="d.validated ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'" x-text="d.validated ? 'validé' : 'staging'"></span>
+            </li>
+          </template>
+        </ul>
+        <p x-show="!(currentDossier?.documents || []).filter(d => d.type !== 'devis_emis').length" class="text-xs text-slate-500 italic">Aucun autre document lié à ce dossier.</p>
+      </section>
+
+    </div>
+  </main>
+
+  <!-- DOCUMENT EDIT (devis émis) -->
+  <main x-show="view==='document-edit' && currentEditDoc" class="flex-1 p-6 scroll-y">
+    <div class="max-w-5xl mx-auto space-y-4">
+
+      <div class="flex items-center gap-2">
+        <a :href="currentEditDoc?.dossier_id ? '#/dossiers/' + currentEditDoc.dossier_id : '#/inbox'" class="px-2 py-1 border rounded text-sm hover:bg-slate-100">← Retour</a>
+        <span class="font-semibold text-lg" x-text="currentEditDoc?.type === 'devis_emis' ? 'Devis' : (currentEditDoc?.type || 'Document')"></span>
+        <span class="text-sm text-slate-500" x-text="currentEditDoc?.extracted_fields?.numero_externe ? 'n° ' + currentEditDoc.extracted_fields.numero_externe : ''"></span>
+        <span class="text-xs px-2 py-0.5 rounded" :class="currentEditDoc?.validated ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'" x-text="currentEditDoc?.validated ? 'envoyé' : 'brouillon'"></span>
+        <div class="flex-1"></div>
+        <button @click="saveEditDoc()" class="px-3 py-1 border rounded text-sm hover:bg-slate-100">💾 Enregistrer</button>
+        <button @click="printEditDoc()" class="px-3 py-1 border rounded text-sm hover:bg-slate-100">🖨 Imprimer</button>
+        <button @click="markEditDocSent()" :disabled="currentEditDoc?.validated" class="px-3 py-1 bg-green-600 text-white rounded text-sm hover:bg-green-700 disabled:opacity-40">✉ Marquer envoyé</button>
+      </div>
+
+      <section class="bg-white border rounded p-4 grid grid-cols-3 gap-3 text-sm">
+        <label>Date <input type="date" class="w-full border rounded px-2 py-1" :value="currentEditDoc?.date_doc ?? ''" @change="currentEditDoc.date_doc = $event.target.value"></label>
+        <label>N° externe <input class="w-full border rounded px-2 py-1" :value="currentEditDoc?.extracted_fields?.numero_externe ?? ''" @change="currentEditDoc.extracted_fields.numero_externe = $event.target.value"></label>
+        <label>Devise <input class="w-full border rounded px-2 py-1" :value="currentEditDoc?.devise ?? 'EUR'" @change="currentEditDoc.devise = $event.target.value"></label>
+        <label class="col-span-3">Destinataire (Tiers) — <span x-text="currentEditDoc?.extracted_fields?.tiers?.nom || '—'"></span> <span class="text-xs text-slate-500" x-show="currentEditDoc?.tiers_id">(#<span x-text="currentEditDoc.tiers_id"></span>)</span></label>
+      </section>
+
+      <section class="bg-white border rounded p-4">
+        <div class="flex items-center mb-2">
+          <h3 class="font-semibold text-sm">Lignes</h3>
+          <button @click="addEditLine()" class="ml-3 text-xs text-blue-600 hover:underline">+ ajouter ligne</button>
+          <button @click="recalcEditTotals()" class="ml-3 text-xs text-slate-500 hover:underline">⟳ recalculer totaux</button>
+        </div>
+        <table class="w-full text-sm">
+          <thead class="bg-slate-100 text-xs">
+            <tr>
+              <th class="text-left px-2 py-1">Description</th>
+              <th class="text-left px-2 py-1 w-20">Qté</th>
+              <th class="text-left px-2 py-1 w-28">PU HT</th>
+              <th class="text-left px-2 py-1 w-28">Montant HT</th>
+              <th class="text-left px-2 py-1 w-20">TVA %</th>
+              <th class="w-8"></th>
+            </tr>
+          </thead>
+          <tbody>
+            <template x-for="(l, i) in (currentEditDoc?.extracted_fields?.lignes || [])" :key="i">
+              <tr class="border-t">
+                <td class="px-2 py-1"><input class="w-full px-1 py-0.5 border rounded" :value="l.description ?? ''" @input="l.description = $event.target.value"></td>
+                <td class="px-2 py-1"><input type="number" step="any" class="w-full px-1 py-0.5 border rounded" :value="l.quantite ?? 1" @input="l.quantite = parseFloat($event.target.value) || 0; recalcEditTotals()"></td>
+                <td class="px-2 py-1"><input type="number" step="any" class="w-full px-1 py-0.5 border rounded" :value="l.prix_unitaire_ht ?? 0" @input="l.prix_unitaire_ht = parseFloat($event.target.value) || 0; recalcEditTotals()"></td>
+                <td class="px-2 py-1 text-slate-700" x-text="(l.montant_ht ?? 0).toFixed(2)"></td>
+                <td class="px-2 py-1"><input type="number" step="any" class="w-full px-1 py-0.5 border rounded" :value="l.taux_tva ?? 20" @input="l.taux_tva = parseFloat($event.target.value) || 0; recalcEditTotals()"></td>
+                <td class="px-2 py-1"><button @click="removeEditLine(i)" class="text-red-500 hover:text-red-700">✕</button></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="bg-white border rounded p-4 ml-auto" style="max-width: 24rem">
+        <h3 class="font-semibold text-sm mb-2">Totaux</h3>
+        <div class="space-y-1 text-sm">
+          <div class="flex justify-between"><span>HT</span><span x-text="fmtMoney(currentEditDoc?.ht_total, currentEditDoc?.devise)"></span></div>
+          <template x-for="(m, taux) in (currentEditDoc?.extracted_fields?.tva_par_taux || {})" :key="taux">
+            <div class="flex justify-between text-xs text-slate-500"><span>TVA <span x-text="taux"></span>%</span><span x-text="fmtMoney(m, currentEditDoc?.devise)"></span></div>
+          </template>
+          <div class="flex justify-between"><span>TVA total</span><span x-text="fmtMoney(currentEditDoc?.tva_total, currentEditDoc?.devise)"></span></div>
+          <div class="flex justify-between font-bold border-t pt-1"><span>TTC</span><span x-text="fmtMoney(currentEditDoc?.ttc_total, currentEditDoc?.devise)"></span></div>
+        </div>
+      </section>
+
+    </div>
+  </main>
+
+  <!-- SEARCH -->
+  <main x-show="view==='search' && !current" class="flex-1 p-6 scroll-y">
+    <div class="max-w-3xl mx-auto space-y-4">
+      <input x-model="searchQ" @input.debounce.250ms="doSearch()" placeholder="🔍 plein-texte sur items + documents" class="w-full border rounded px-3 py-2">
+      <div x-show="searchResults.items?.length || searchResults.documents?.length">
+        <h3 class="font-semibold text-sm mt-2">Items (<span x-text="searchResults.items?.length || 0"></span>)</h3>
+        <ul class="divide-y bg-white border rounded">
+          <template x-for="it in searchResults.items || []" :key="it.id">
+            <li class="p-2 hover:bg-slate-50 cursor-pointer" @click="openItem(it.id)">
+              <span class="font-medium text-sm" x-text="it.designation || '(sans désignation)'"></span>
+              <span class="text-xs text-slate-500" x-text="' — ' + (it.etat || '')"></span>
+            </li>
+          </template>
+        </ul>
+        <h3 class="font-semibold text-sm mt-3">Documents (<span x-text="searchResults.documents?.length || 0"></span>)</h3>
+        <ul class="divide-y bg-white border rounded">
+          <template x-for="d in searchResults.documents || []" :key="d.id">
+            <li class="p-2 hover:bg-slate-50 cursor-pointer" @click="loadDocument(d.id)">
+              <span class="font-medium text-sm" x-text="d.type"></span>
+              <span class="text-xs text-slate-500" x-text="' — ' + (d.created_at || '')"></span>
+            </li>
+          </template>
+        </ul>
+      </div>
+    </div>
+  </main>
+
+</div>
+
+<script>
+// Si l'HTML est chargé via un origin non-HTTP (preview Claude, file://...),
+// le fetch('/api/...') foire à parser. On bascule sur une URL absolue qui pointe
+// le serveur local par défaut. En usage normal (http://127.0.0.1:8001/), ça reste relatif.
+const API_BASE = (typeof window !== 'undefined' && (window.location.protocol === 'http:' || window.location.protocol === 'https:'))
+  ? ''
+  : 'http://127.0.0.1:8001';
+
+function app() {
+  return {
+    view: 'inbox',
+    cfg: { routes: [], plateformes: [], doc_types: ['auto','commande_externe','facture_recue','devis_recu','sourcing','photo_objet'] },
+    stats: {},
+    staging: [],
+    items: [],
+    itemsQ: '',
+    itemsEtat: '',
+    itemsPlateforme: '',
+    searchQ: '',
+    searchResults: {},
+    current: null,
+    consolidated: { items_candidats: [] },
+    currentDocType: 'commande_externe',
+    coherence: null,
+    busy: false,
+    uploading: false,
+    dropDocType: 'auto',
+    currentItem: null,
+
+    // Lot 2/3 — Tiers
+    tiers: [],
+    tiersFilterRole: '',
+    tiersFilterQ: '',
+    showTiersForm: false,
+    newTiers: { role: 'client', type: 'entreprise', nom: '', siret: '', email: '', tel: '', adresse: '', notes: '' },
+    currentTiers: null,
+
+    // Lot 2/3 — Dossiers
+    dossiers: [],
+    dossiersFilterStatut: '',
+    dossiersFilterType: '',
+    showDossierForm: false,
+    newDossier: { client_id: null, type: 'intervention', titre: '', notes: '' },
+    currentDossier: null,
+    itemPickerQ: '',
+    itemPickerResults: [],
+
+    // Lot 3 — éditeur Document (devis/facture émis)
+    currentEditDoc: null,
+
+    headerFields: [
+      { key: 'tiers_nom',          label: 'Tiers (nom)',     path: ['tiers', 'nom'] },
+      { key: 'tiers_type',         label: 'Tiers (type)',    path: ['tiers', 'type'] },
+      { key: 'tiers_pays',         label: 'Tiers (pays)',    path: ['tiers', 'pays'] },
+      { key: 'vendeur_tiers',      label: 'Vendeur tiers' },
+      { key: 'plateforme',         label: 'Plateforme',      type: 'select', options: ['aliexpress','amazon','leboncoin','ebay','rakuten','fnac','darty','cdiscount','manomano','autre'] },
+      { key: 'numero_externe',     label: 'N° externe' },
+      { key: 'date_doc',           label: 'Date document' },
+      { key: 'totaux_ht',          label: 'HT',              path: ['totaux', 'ht'] },
+      { key: 'totaux_tva',         label: 'TVA',             path: ['totaux', 'tva'] },
+      { key: 'totaux_ttc',         label: 'TTC',             path: ['totaux', 'ttc'] },
+      { key: 'totaux_devise',      label: 'Devise',          path: ['totaux', 'devise'], type: 'select', options: ['EUR','USD','GBP','CNY'] },
+      { key: 'taux_tva_unique',    label: 'Taux TVA unique' },
+      { key: 'regime_tva',         label: 'Régime TVA',      type: 'select', options: ['francais','francais_ioss','intracommunautaire','extracommunautaire','sans_tva'] },
+      { key: 'moyen_paiement',     label: 'Paiement',        type: 'select', options: ['CB','virement','prelevement','especes','paypal','autre'] },
+    ],
+
+    async init() {
+      const r = await fetch(API_BASE + '/api/config');
+      const c = await r.json();
+      Object.assign(this.cfg, c);
+      await this.refresh();
+
+      // Routing minimal sur hash, avec sous-routes
+      const setFromHash = () => {
+        const h = window.location.hash || '#/inbox';
+        let m;
+        if ((m = h.match(/^#\/items\/(\d+)/))) {
+          this.view = 'item';
+          this.openItemDetail(parseInt(m[1]));
+          return;
+        }
+        if ((m = h.match(/^#\/tiers\/(\d+)/))) {
+          this.view = 'tiers-detail';
+          this.openTiersDetail(parseInt(m[1]));
+          return;
+        }
+        if ((m = h.match(/^#\/dossiers\/(\d+)/))) {
+          this.view = 'dossier-detail';
+          this.openDossierDetail(parseInt(m[1]));
+          return;
+        }
+        if ((m = h.match(/^#\/documents\/(\d+)\/edit/))) {
+          this.view = 'document-edit';
+          this.openDocumentEdit(parseInt(m[1]));
+          return;
+        }
+        m = h.match(/^#\/(inbox|items|tiers|dossiers|search)/);
+        this.view = m ? m[1] : 'inbox';
+        this.currentItem = null;
+        this.currentTiers = null;
+        this.currentDossier = null;
+        this.currentEditDoc = null;
+        if (this.view === 'items') this.reloadItems();
+        if (this.view === 'tiers') this.reloadTiers();
+        if (this.view === 'dossiers') this.reloadDossiers();
+        if (this.view === 'inbox') this.refresh();
+      };
+      setFromHash();
+      window.addEventListener('hashchange', setFromHash);
+
+      // Paste image from clipboard
+      window.addEventListener('paste', (e) => {
+        if (this.view !== 'inbox' || this.current) return;
+        const items = (e.clipboardData || e.originalEvent.clipboardData).items;
+        for (let i = 0; i < items.length; i++) {
+          if (items[i].type.indexOf('image') === 0) {
+            const blob = items[i].getAsFile();
+            this.handleFiles([blob]);
+            break;
+          }
+        }
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (!this.current) return;
+        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+        if (e.key === 'Escape') this.closeCurrent();
+        else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) this.commit();
+      });
+    },
+
+    setView(v) {
+      this.view = v;
+      this.currentItem = null;
+      this.currentTiers = null;
+      this.currentDossier = null;
+      this.currentEditDoc = null;
+    },
+
+    async refresh() {
+      const [s, sr] = await Promise.all([
+        fetch(API_BASE + '/api/stats').then(r => r.json()),
+        fetch(API_BASE + '/api/documents?validated=0').then(r => r.json()),
+      ]);
+      this.stats = s;
+      this.staging = sr;
+    },
+
+    async reloadItems() {
+      const params = new URLSearchParams();
+      if (this.itemsEtat) params.set('etat', this.itemsEtat);
+      if (this.itemsPlateforme) params.set('plateforme', this.itemsPlateforme);
+      if (this.itemsQ) params.set('q', this.itemsQ);
+      const r = await fetch(API_BASE + '/api/items?' + params.toString());
+      this.items = await r.json();
+    },
+
+    async doSearch() {
+      if (!this.searchQ.trim()) { this.searchResults = {}; return; }
+      const r = await fetch(API_BASE + '/api/search?' + new URLSearchParams({ q: this.searchQ, kind: 'all' }));
+      this.searchResults = await r.json();
+    },
+
+    handleDrop(e) {
+      const files = e.dataTransfer.files;
+      if (files && files.length) this.handleFiles(files);
+    },
+
+    async handleFiles(files) {
+      const file = files[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('doc_type_hint', this.dropDocType);
+      this.uploading = true;
+      try {
+        const r = await fetch(API_BASE + '/api/documents/upload', { method: 'POST', body: fd });
+        if (!r.ok) throw new Error(await r.text());
+        const data = await r.json();
+        await this.loadDocument(data.document_id);
+      } catch (e) {
+        alert('Upload échoué : ' + e.message);
+      } finally { this.uploading = false; }
+    },
+
+    async loadDocument(id) {
+      const r = await fetch(API_BASE + '/api/documents/' + id);
+      if (!r.ok) { alert('Document introuvable'); return; }
+      this.current = await r.json();
+      this.consolidated = JSON.parse(JSON.stringify(this.current.extracted_fields || {}));
+      if (!this.consolidated.items_candidats) this.consolidated.items_candidats = [];
+      this.currentDocType = this.current.type || 'commande_externe';
+      this.coherence = this.current.coherence;
+    },
+
+    closeCurrent() {
+      this.current = null;
+      this.consolidated = { items_candidats: [] };
+      this.refresh();
+    },
+
+    async deleteDocument(id) {
+      if (!confirm('Supprimer ce document ?')) return;
+      // Pas d'endpoint delete au Lot 1, on signal juste à l'utilisateur.
+      alert('Endpoint /delete pas encore exposé. À ajouter au Lot 1.5.');
+    },
+
+    async reExtract() {
+      if (!this.current) return;
+      this.busy = true;
+      try {
+        const fd = new FormData();
+        fd.append('doc_type_hint', this.currentDocType);
+        const r = await fetch(API_BASE + '/api/documents/' + this.current.id + '/extract', { method: 'POST', body: fd });
+        if (!r.ok) throw new Error(await r.text());
+        await this.loadDocument(this.current.id);
+      } catch (e) { alert('Re-extract échoué : ' + e.message); }
+      finally { this.busy = false; }
+    },
+
+    get routesUsed() {
+      return (this.current?.runs || []).filter(r => r.ok).map(r => r.route);
+    },
+
+    shortRoute(r) {
+      return ({
+        'openrouter_gemini': 'Gemini',
+        'lmstudio_qwen': 'Qwen-local',
+      }[r] || r);
+    },
+
+    getRouteValue(routeName, field) {
+      const run = (this.current?.runs || []).find(r => r.route === routeName);
+      const j = run?.response_json;
+      if (!j) return null;
+      return this._readPath(j, field);
+    },
+
+    _readPath(obj, field) {
+      if (!obj) return null;
+      if (field.path) {
+        let v = obj;
+        for (const k of field.path) {
+          if (v && typeof v === 'object') v = v[k]; else return null;
+        }
+        return v ?? null;
+      }
+      return obj[field.key] ?? null;
+    },
+
+    consolidatedValue(field) {
+      return this._readPath(this.consolidated, field);
+    },
+
+    setConsolidatedValue(field, v) {
+      const path = field.path || [field.key];
+      let target = this.consolidated;
+      for (let i = 0; i < path.length - 1; i++) {
+        const k = path[i];
+        if (target[k] == null || typeof target[k] !== 'object') target[k] = {};
+        target = target[k];
+      }
+      target[path[path.length - 1]] = v;
+      // Re-évalue cohérence
+      this.coherence = this._localCoherence(this.consolidated);
+    },
+
+    pick(routeName, field) {
+      const v = this.getRouteValue(routeName, field);
+      this.setConsolidatedValue(field, v === undefined ? null : v);
+    },
+
+    acceptAllFrom(routeName) {
+      const run = (this.current?.runs || []).find(r => r.route === routeName);
+      if (!run || !run.response_json) return;
+      this.consolidated = JSON.parse(JSON.stringify(run.response_json));
+      if (!this.consolidated.items_candidats) this.consolidated.items_candidats = [];
+      // photo_inherit ON par défaut sur tous les items après "accept all"
+      this.consolidated.items_candidats.forEach(it => { if (it.photo_inherit === undefined) it.photo_inherit = true; });
+      this.coherence = this._localCoherence(this.consolidated);
+    },
+
+    resetConsolidated() {
+      this.consolidated = JSON.parse(JSON.stringify(this.current.extracted_fields || {}));
+      if (!this.consolidated.items_candidats) this.consolidated.items_candidats = [];
+      this.coherence = this._localCoherence(this.consolidated);
+    },
+
+    fieldHasDivergence(keyOrPath) {
+      const routes = this.routesUsed;
+      if (routes.length < 2) return false;
+      const field = this.headerFields.find(f => (f.path ? f.path.join('.') === keyOrPath.join?.('.') : f.key === keyOrPath));
+      if (!field) return false;
+      const vals = routes.map(r => {
+        const v = this.getRouteValue(r, field);
+        return v === undefined || v === null || v === '' ? null : String(v).trim();
+      }).filter(v => v !== null);
+      if (vals.length < 2) return false;
+      return new Set(vals).size > 1;
+    },
+
+    fmt(v) {
+      if (v === null || v === undefined) return '—';
+      if (typeof v === 'object') return JSON.stringify(v);
+      return String(v);
+    },
+
+    addItem() {
+      this.consolidated.items_candidats = this.consolidated.items_candidats || [];
+      this.consolidated.items_candidats.push({
+        designation: '', qty: 1, cout_unitaire_ht: null, categorie_libre: '', photo_inherit: true
+      });
+    },
+
+    loadItemsFrom(routeName) {
+      const run = (this.current?.runs || []).find(r => r.route === routeName);
+      const items = run?.response_json?.items_candidats;
+      this.consolidated.items_candidats = Array.isArray(items)
+        ? JSON.parse(JSON.stringify(items)).map(it => ({ photo_inherit: true, ...it }))
+        : [];
+    },
+
+    async commit() {
+      if (!this.current) return;
+      this.busy = true;
+      try {
+        const totaux = this.consolidated.totaux || {};
+        const payload = {
+          document: {
+            type: this.currentDocType,
+            date_doc: this.consolidated.date_doc || null,
+            ht_total: parseFloat(totaux.ht) || null,
+            tva_total: parseFloat(totaux.tva) || null,
+            ttc_total: parseFloat(totaux.ttc) || null,
+            devise: totaux.devise || 'EUR',
+            raw_text: this.consolidated.raw_text_resume || '',
+            extracted_fields: this.consolidated,
+            tiers_id: null,    // Lot 2 : auto-create or pick existing
+            dossier_id: null,  // Lot 2
+          },
+          items: (this.consolidated.items_candidats || []).map(it => ({
+            designation: it.designation || '',
+            qty: parseFloat(it.qty) || 1,
+            plateforme: this.consolidated.plateforme || null,
+            numero_commande_externe: this.consolidated.numero_externe || null,
+            cout_unitaire_ht: it.cout_unitaire_ht ?? null,
+            type: it.categorie_libre || null,
+            categorie_libre: it.categorie_libre || null,
+            texte_extrait: [it.designation, this.consolidated.raw_text_resume || ''].filter(Boolean).join(' — '),
+            etat: 'commandé',
+            photo_inherit: it.photo_inherit !== false,
+          })),
+        };
+        const r = await fetch(API_BASE + '/api/documents/' + this.current.id + '/commit-commande-externe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!r.ok) throw new Error(await r.text());
+        const result = await r.json();
+        alert(`✓ Document #${result.document_id} validé. ${result.item_ids.length} item(s) créé(s).`);
+        this.closeCurrent();
+        window.location.hash = '#/items';
+        this.setView('items');
+        await this.reloadItems();
+      } catch (e) { alert('Commit échoué : ' + e.message); }
+      finally { this.busy = false; }
+    },
+
+    openItem(id) {
+      // navigation par hash → setFromHash déclenche openItemDetail.
+      window.location.hash = '#/items/' + id;
+    },
+
+    async openItemDetail(id) {
+      const r = await fetch(API_BASE + '/api/items/' + id);
+      if (!r.ok) { alert('Item introuvable'); return; }
+      this.currentItem = await r.json();
+    },
+
+    closeItemDetail() {
+      this.currentItem = null;
+      window.location.hash = '#/items';
+    },
+
+    async updateItem(patch) {
+      if (!this.currentItem) return;
+      const r = await fetch(API_BASE + '/api/items/' + this.currentItem.id, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (!r.ok) { alert('PATCH échoué : ' + (await r.text())); return; }
+      const updated = await r.json();
+      // garde photos + documents qui ne sont pas dans la réponse PATCH
+      Object.assign(this.currentItem, updated);
+    },
+
+    fmtMoney(v, devise) {
+      if (v === null || v === undefined || v === '') return '—';
+      return Number(v).toFixed(2) + ' ' + (devise || 'EUR');
+    },
+
+    // ===== Tiers =====
+    async reloadTiers() {
+      const params = new URLSearchParams();
+      if (this.tiersFilterRole) params.set('role', this.tiersFilterRole);
+      if (this.tiersFilterQ) params.set('q', this.tiersFilterQ);
+      const r = await fetch(API_BASE + '/api/tiers?' + params.toString());
+      this.tiers = await r.json();
+    },
+    async openTiersDetail(id) {
+      const r = await fetch(API_BASE + '/api/tiers/' + id);
+      if (!r.ok) { alert('Tiers introuvable'); return; }
+      this.currentTiers = await r.json();
+    },
+    async createTiers() {
+      if (!this.newTiers.nom?.trim()) { alert('Nom requis'); return; }
+      const r = await fetch(API_BASE + '/api/tiers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(this.newTiers),
+      });
+      if (!r.ok) { alert('Création échouée : ' + await r.text()); return; }
+      this.showTiersForm = false;
+      this.newTiers = { role: 'client', type: 'entreprise', nom: '', siret: '', email: '', tel: '', adresse: '', notes: '' };
+      await this.reloadTiers();
+    },
+    async updateTiers(patch) {
+      if (!this.currentTiers) return;
+      const r = await fetch(API_BASE + '/api/tiers/' + this.currentTiers.id, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (r.ok) Object.assign(this.currentTiers, await r.json());
+    },
+
+    // ===== Dossiers =====
+    async reloadDossiers() {
+      const params = new URLSearchParams();
+      if (this.dossiersFilterStatut) params.set('statut', this.dossiersFilterStatut);
+      if (this.dossiersFilterType) params.set('type', this.dossiersFilterType);
+      const r = await fetch(API_BASE + '/api/dossiers?' + params.toString());
+      this.dossiers = await r.json();
+    },
+    async openDossierDetail(id) {
+      const r = await fetch(API_BASE + '/api/dossiers/' + id);
+      if (!r.ok) { alert('Dossier introuvable'); return; }
+      this.currentDossier = await r.json();
+      // Pré-charge la liste des clients (pour pouvoir afficher le picker à la création)
+      if (!this.tiers.length) await this.reloadTiers();
+    },
+    async createDossier() {
+      if (!this.newDossier.client_id) { alert('Client requis'); return; }
+      const r = await fetch(API_BASE + '/api/dossiers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(this.newDossier),
+      });
+      if (!r.ok) { alert('Création échouée : ' + await r.text()); return; }
+      const created = await r.json();
+      this.showDossierForm = false;
+      this.newDossier = { client_id: null, type: 'intervention', titre: '', notes: '' };
+      window.location.hash = '#/dossiers/' + created.id;
+    },
+    async updateDossier(patch) {
+      if (!this.currentDossier) return;
+      const r = await fetch(API_BASE + '/api/dossiers/' + this.currentDossier.id, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (r.ok) this.currentDossier = await r.json();
+    },
+    async pickerSearch() {
+      if (!this.itemPickerQ.trim()) { this.itemPickerResults = []; return; }
+      const r = await fetch(API_BASE + '/api/items?q=' + encodeURIComponent(this.itemPickerQ));
+      this.itemPickerResults = await r.json();
+    },
+    async linkItem(item) {
+      if (!this.currentDossier) return;
+      const r = await fetch(API_BASE + '/api/dossiers/' + this.currentDossier.id + '/items', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          item_id: item.id,
+          qty_consommee: 1,
+          cout_unitaire_ht: item.cout_achat_ht ?? null,
+        }),
+      });
+      if (r.ok) this.currentDossier = await r.json();
+      this.itemPickerQ = '';
+      this.itemPickerResults = [];
+    },
+    async unlinkItem(itemId) {
+      if (!this.currentDossier) return;
+      if (!confirm('Retirer cet item du dossier ?')) return;
+      const r = await fetch(API_BASE + '/api/dossiers/' + this.currentDossier.id + '/items/' + itemId, { method: 'DELETE' });
+      if (r.ok) {
+        const r2 = await fetch(API_BASE + '/api/dossiers/' + this.currentDossier.id);
+        this.currentDossier = await r2.json();
+      }
+    },
+    async updateLink(itemId, patch) {
+      if (!this.currentDossier) return;
+      const r = await fetch(API_BASE + '/api/dossiers/' + this.currentDossier.id + '/items', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ item_id: itemId, ...patch }),
+      });
+      if (r.ok) this.currentDossier = await r.json();
+    },
+    async generateDevis() {
+      if (!this.currentDossier) return;
+      this.busy = true;
+      try {
+        const r = await fetch(API_BASE + '/api/dossiers/' + this.currentDossier.id + '/devis', { method: 'POST' });
+        if (!r.ok) throw new Error(await r.text());
+        const { document_id } = await r.json();
+        window.location.hash = '#/documents/' + document_id + '/edit';
+      } catch (e) { alert('Génération devis échouée : ' + e.message); }
+      finally { this.busy = false; }
+    },
+
+    // ===== Editeur Document (devis/facture émis) =====
+    async openDocumentEdit(id) {
+      const r = await fetch(API_BASE + '/api/documents/' + id);
+      if (!r.ok) { alert('Document introuvable'); return; }
+      this.currentEditDoc = await r.json();
+      if (!this.currentEditDoc.extracted_fields) this.currentEditDoc.extracted_fields = { lignes: [], totaux: {} };
+      if (!this.currentEditDoc.extracted_fields.lignes) this.currentEditDoc.extracted_fields.lignes = [];
+    },
+    addEditLine() {
+      this.currentEditDoc.extracted_fields.lignes.push({
+        description: '', quantite: 1, prix_unitaire_ht: 0, montant_ht: 0, taux_tva: 20.0
+      });
+    },
+    removeEditLine(i) {
+      this.currentEditDoc.extracted_fields.lignes.splice(i, 1);
+      this.recalcEditTotals();
+    },
+    recalcEditTotals() {
+      const lignes = this.currentEditDoc.extracted_fields.lignes || [];
+      let ht = 0, tva = 0;
+      const tvaParTaux = {};
+      lignes.forEach(l => {
+        const qty = parseFloat(l.quantite) || 0;
+        const pu = parseFloat(l.prix_unitaire_ht) || 0;
+        const taux = parseFloat(l.taux_tva) || 0;
+        l.montant_ht = +(qty * pu).toFixed(2);
+        ht += l.montant_ht;
+        const tt = l.montant_ht * taux / 100;
+        tva += tt;
+        const key = taux.toFixed(1);
+        tvaParTaux[key] = +((tvaParTaux[key] || 0) + tt).toFixed(2);
+      });
+      ht = +ht.toFixed(2); tva = +tva.toFixed(2);
+      const ttc = +(ht + tva).toFixed(2);
+      this.currentEditDoc.extracted_fields.totaux = { ...(this.currentEditDoc.extracted_fields.totaux || {}), ht, tva, ttc };
+      this.currentEditDoc.extracted_fields.tva_par_taux = tvaParTaux;
+      this.currentEditDoc.ht_total = ht;
+      this.currentEditDoc.tva_total = tva;
+      this.currentEditDoc.ttc_total = ttc;
+    },
+    async saveEditDoc(extra = {}) {
+      if (!this.currentEditDoc) return;
+      this.recalcEditTotals();
+      const payload = {
+        extracted_fields: this.currentEditDoc.extracted_fields,
+        ht_total: this.currentEditDoc.ht_total,
+        tva_total: this.currentEditDoc.tva_total,
+        ttc_total: this.currentEditDoc.ttc_total,
+        date_doc: this.currentEditDoc.date_doc,
+        ...extra,
+      };
+      const r = await fetch(API_BASE + '/api/documents/' + this.currentEditDoc.id, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!r.ok) { alert('Save échoué : ' + await r.text()); return null; }
+      this.currentEditDoc = await r.json();
+      if (!this.currentEditDoc.extracted_fields) this.currentEditDoc.extracted_fields = { lignes: [], totaux: {} };
+      if (!this.currentEditDoc.extracted_fields.lignes) this.currentEditDoc.extracted_fields.lignes = [];
+      return this.currentEditDoc;
+    },
+    async markEditDocSent() {
+      const updated = await this.saveEditDoc({ validated: 1 });
+      if (!updated) return;
+      // Si lié à un dossier, passe le dossier en 'devis_envoye'.
+      if (updated.dossier_id) {
+        await fetch(API_BASE + '/api/dossiers/' + updated.dossier_id, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ statut: 'devis_envoye' }),
+        });
+      }
+      alert('Document marqué comme envoyé.');
+    },
+    printEditDoc() {
+      if (!this.currentEditDoc) return;
+      window.open(API_BASE + '/api/documents/' + this.currentEditDoc.id + '/print', '_blank');
+    },
+
+    _localCoherence(c) {
+      if (!c) return null;
+      const t = c.totaux || {};
+      const ht = parseFloat(t.ht), tva = parseFloat(t.tva), ttc = parseFloat(t.ttc);
+      const taux = parseFloat(c.taux_tva_unique);
+      const regime = (c.regime_tva || '').toLowerCase();
+      const devise = (t.devise || '').toUpperCase();
+      const fournisseur = (c.tiers?.nom || '').toLowerCase();
+      const marketplaces = ['aliexpress','ebay','amazon','rakuten'];
+      const isMarketplace = marketplaces.some(m => fournisseur.includes(m));
+
+      if (regime === 'extracommunautaire' || regime === 'sans_tva') {
+        if (!isNaN(tva) && tva > 0) {
+          if (isMarketplace && devise === 'EUR') return { ok: false, msg: `⚠ régime=${regime} avec TVA=${tva.toFixed(2)}€ — IOSS attendu` };
+          return { ok: false, msg: `⚠ régime=${regime} mais TVA=${tva.toFixed(2)}€` };
+        }
+      }
+      if (regime === 'francais_ioss' && devise && devise !== 'EUR') return { ok: false, msg: `⚠ régime=francais_ioss mais devise=${devise}` };
+      if (regime === 'intracommunautaire' && !isNaN(tva) && tva > 0) return { ok: false, msg: `⚠ intracom mais TVA=${tva.toFixed(2)}€ (autoliq)` };
+
+      if (isNaN(ht) || isNaN(ttc)) return { ok: true, msg: '' };
+      if (!isNaN(tva)) {
+        if (Math.abs(ht + tva - ttc) > 0.02) return { ok: false, msg: `⚠ HT+TVA=${(ht+tva).toFixed(2)} ≠ TTC ${ttc.toFixed(2)}` };
+      }
+      if (!isNaN(taux) && taux > 0) {
+        const expected = ht * (1 + taux/100);
+        if (Math.abs(expected - ttc) > 0.02) return { ok: false, msg: `⚠ HT×${(1+taux/100).toFixed(3)}=${expected.toFixed(2)} ≠ TTC ${ttc.toFixed(2)}` };
+      }
+      return { ok: true, msg: '✓ cohérent' };
+    },
+  };
+}
+</script>
+
+</body>
+</html>

@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+*.egg-info/
+
+# Env / secrets
+.env
+
+# SQLite DB + WAL
+data/app.db
+data/app.db-shm
+data/app.db-wal
+
+# Stockage fichiers utilisateur (gardons juste le dossier vide en git)
+data/files/
+!data/files/.gitkeep
+
+# Vraie facture utilisateur (privacy) — fixtures de test doivent être anonymisées
+tests/fixtures/aliexpress_real.png
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
